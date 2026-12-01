@@ -1,0 +1,21 @@
+# Vivado / Simulation temporary & generated build artifacts
+.Xil/
+*.jou
+*.log
+*.str
+*.pb
+*.vds
+*.vdi
+
+# Vivado intermediate run directories (keep .xpr project file)
+vivado_proj/*.cache/
+vivado_proj/*.gen/
+vivado_proj/*.hw/
+vivado_proj/*.ip_user_files/
+vivado_proj/*.runs/
+vivado_proj/*.sim/
+
+# Build staging & simulation binaries (milestone bitstreams live in bitstreams/)
+output/
+sim/*.vvp
+sim/*.vcd
