@@ -19,3 +19,6 @@ vivado_proj/*.sim/
 output/
 sim/*.vvp
 sim/*.vcd
+
+# Ignore raw .nes ROM files to prevent committing copyrighted binaries
+rom/*.nes
