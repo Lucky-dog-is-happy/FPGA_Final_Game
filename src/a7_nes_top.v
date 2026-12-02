@@ -2,24 +2,32 @@
 //////////////////////////////////////////////////////////////////////////////////
 // Module: a7_nes_top
 // Target: Xilinx Artix-7 XC7A35T-1FTG256I (A7 V1.1 Board)
-// Description: Stage 1 NES top-level wrapper using Brian Bennett's fpga_nes core.
-//              - Generates 100.000 MHz system clock from onboard 50 MHz (D4)
-//              - Performs proper Power-On Reset + nres_in falling edge pulse
-//                so the 6502 CPU boots via $FFFC/$FFFD reset vector
-//              - SW1 (P9) toggle triggers console /RES reset
-//              - LED1 (M5) = MMCM locked; LED2 (M4) = PPU VBlank NMI heartbeat
+// Description:
+//   3-in-1 Multicart NES Console (Plan A: Pure On-Chip BRAM):
+//     - Slot 0: Interactive Boot Menu ROM (select game with Up/Down + A/Start)
+//     - Slot 1: Super Mario Bros. (Mapper 0, Vertical)
+//     - Slot 2: Battle City       (Mapper 0, Horizontal)
+//     - Slot 3: Bomberman         (Mapper 0, Vertical)
+//   Controls:
+//     - Onboard 4x4 Matrix Keypad (ROW1..4 / COL1..4) -> Joypad 1
+//     - SW1 (P9) toggle -> Return to Menu (Slot 0)
+//     - SW2 (R7) toggle -> Restart current game
+//     - LED1 (M5) = MMCM Locked; LED2 (M4) = NMI Heartbeat; LED3..4 = game_sel[1:0]
 //////////////////////////////////////////////////////////////////////////////////
 module a7_nes_top #(
-    parameter integer SIM_BYPASS_MMCM = 0
+    parameter integer SIM_BYPASS_MMCM = 0,
+    parameter integer KP_SCAN_DIV     = 25000
 )(
     input  wire       clk_50m,
     input  wire [1:0] sw,
+    output wire [3:0] kp_row,
+    input  wire [3:0] kp_col,
     output wire       vga_hs,
     output wire       vga_vs,
     output wire [3:0] vga_r,
     output wire [3:0] vga_g,
     output wire [3:0] vga_b,
-    output wire [1:0] led
+    output wire [3:0] led
 );
 
     // -------------------------------------------------------------------------
@@ -36,10 +44,10 @@ module a7_nes_top #(
 
             MMCME2_BASE #(
                 .BANDWIDTH          ("OPTIMIZED"),
-                .CLKFBOUT_MULT_F    (20.000), // 50MHz * 20 = 1000MHz VCO
+                .CLKFBOUT_MULT_F    (20.000),
                 .CLKFBOUT_PHASE     (0.000),
-                .CLKIN1_PERIOD      (20.000), // 50MHz input period
-                .CLKOUT0_DIVIDE_F   (10.000), // 1000 / 10 = 100.000MHz
+                .CLKIN1_PERIOD      (20.000),
+                .CLKOUT0_DIVIDE_F   (10.000),
                 .CLKOUT0_DUTY_CYCLE (0.500),
                 .CLKOUT0_PHASE      (0.000),
                 .DIVCLK_DIVIDE      (1),
@@ -69,51 +77,101 @@ module a7_nes_top #(
             BUFG u_bufg_fb   (.I(clk_fb_out),     .O(clk_fb_buf));
             BUFG u_bufg_100m (.I(clk_100m_unbuf), .O(clk_100m));
         end else begin : gen_sim_clk
-            // In simulation, tb drives clk_50m at 100MHz or bypasses directly
             assign clk_100m    = clk_50m;
             assign mmcm_locked = 1'b1;
         end
     endgenerate
 
     // -------------------------------------------------------------------------
-    // Power-On Reset & Edge-Triggered SW1 Console Reset Sequence
-    //
-    // cpu.v triggers 6502 $FFFC/$FFFD reset sequence ONLY on a falling edge
-    // of nres_in while rst_in == 0 and q_clk_phase == 6'h00 (every 64 clks).
-    // Sequence:
-    //   1) Hold rst_in=1, nres_in=1 for 256 clks
-    //   2) Release rst_in=0, keep nres_in=1 for 256 clks (q_nres latches 1)
-    //   3) Drive nres_in=0 for 256 clks (cpu detects falling edge -> RESET!)
-    //   4) Release nres_in=1 -> normal execution
+    // Debounce SW1 (Return to Menu) & SW2 (Restart Current Game)
     // -------------------------------------------------------------------------
-    reg [1:0] sw0_sync = 2'b00;
-    reg       sw0_prev = 1'b0;
-    reg [15:0] sw_debounce = 16'd0;
-    reg       sw0_stable = 1'b0;
-    reg       sw0_stable_d = 1'b0;
+    reg [1:0]  sw_s0 = 2'b00;
+    reg [1:0]  sw_s1 = 2'b00;
+    reg [15:0] sw0_db = 16'd0;
+    reg [15:0] sw1_db = 16'd0;
+    reg        sw0_stable = 1'b0, sw0_prev = 1'b0;
+    reg        sw1_stable = 1'b0, sw1_prev = 1'b0;
+    reg        sw_init_done = 1'b0;
 
     always @(posedge clk_100m) begin
-        sw0_sync <= {sw0_sync[0], sw[0]};
-        if (sw0_sync[1] != sw0_stable) begin
-            sw_debounce <= sw_debounce + 16'd1;
-            if (sw_debounce == 16'hFFFF) begin
-                sw0_stable  <= sw0_sync[1];
-                sw_debounce <= 16'd0;
-            end
+        sw_s0 <= sw;
+        sw_s1 <= sw_s0;
+
+        if (!mmcm_locked) begin
+            sw_init_done <= 1'b0;
+            sw0_db <= 16'd0;
+            sw1_db <= 16'd0;
+        end else if (!sw_init_done) begin
+            sw0_stable   <= sw_s1[0];
+            sw0_prev     <= sw_s1[0];
+            sw1_stable   <= sw_s1[1];
+            sw1_prev     <= sw_s1[1];
+            sw_init_done <= 1'b1;
         end else begin
-            sw_debounce <= 16'd0;
+            if (sw_s1[0] != sw0_stable) begin
+                sw0_db <= sw0_db + 16'd1;
+                if (sw0_db == 16'hFFFF) begin
+                    sw0_stable <= sw_s1[0];
+                    sw0_db     <= 16'd0;
+                end
+            end else begin
+                sw0_db <= 16'd0;
+            end
+
+            if (sw_s1[1] != sw1_stable) begin
+                sw1_db <= sw1_db + 16'd1;
+                if (sw1_db == 16'hFFFF) begin
+                    sw1_stable <= sw_s1[1];
+                    sw1_db     <= 16'd0;
+                end
+            end else begin
+                sw1_db <= 16'd0;
+            end
+
+            sw0_prev <= sw0_stable;
+            sw1_prev <= sw1_stable;
         end
-        sw0_stable_d <= sw0_stable;
     end
 
-    wire sw0_toggled = (sw0_stable != sw0_stable_d);
+    wire sw0_toggled = sw_init_done && (sw0_stable != sw0_prev);
+    wire sw1_toggled = sw_init_done && (sw1_stable != sw1_prev);
 
-    reg [10:0] rst_cnt   = 11'd0;
-    reg        nes_rst   = 1'b1;
-    reg        nes_nres  = 1'b1;
+    // -------------------------------------------------------------------------
+    // Multicart Slot Selector ($5000 write from Menu ROM or SW1 toggle)
+    // -------------------------------------------------------------------------
+    reg  [1:0] game_sel = 2'd0;
+    wire [15:0] cpumc_a;
+    wire        cpumc_r_nw;
+    wire [ 7:0] cpumc_din;
+    reg         nes_rst  = 1'b1;
+    reg         nes_nres = 1'b1;
+
+    wire menu_launch_wr = (!nes_rst) && (game_sel == 2'd0) &&
+                          (cpumc_a == 16'h5000) && (!cpumc_r_nw) &&
+                          (cpumc_din[1:0] != 2'd0);
+
+    // -------------------------------------------------------------------------
+    // Power-On Reset & Console /RES Falling-Edge Sequence
+    // -------------------------------------------------------------------------
+    reg [10:0] rst_cnt = 11'd0;
 
     always @(posedge clk_100m) begin
-        if (!mmcm_locked || sw0_toggled) begin
+        if (!mmcm_locked) begin
+            game_sel <= 2'd0;
+            rst_cnt  <= 11'd0;
+            nes_rst  <= 1'b1;
+            nes_nres <= 1'b1;
+        end else if (sw0_toggled) begin
+            game_sel <= 2'd0; // Return to boot menu
+            rst_cnt  <= 11'd0;
+            nes_rst  <= 1'b1;
+            nes_nres <= 1'b1;
+        end else if (sw1_toggled) begin
+            rst_cnt  <= 11'd0; // Restart current slot
+            nes_rst  <= 1'b1;
+            nes_nres <= 1'b1;
+        end else if (menu_launch_wr) begin
+            game_sel <= cpumc_din[1:0];
             rst_cnt  <= 11'd0;
             nes_rst  <= 1'b1;
             nes_nres <= 1'b1;
@@ -139,12 +197,29 @@ module a7_nes_top #(
     end
 
     // -------------------------------------------------------------------------
-    // NES System Buses & Modules (from fpga_nes, without HCI/UART loader)
+    // Onboard 4x4 Matrix Keypad -> NES Joypad 1
     // -------------------------------------------------------------------------
-    wire [ 7:0] cpumc_din;
-    wire [15:0] cpumc_a;
-    wire        cpumc_r_nw;
+    wire       jp_clk;
+    wire       jp_latch;
+    wire       jp_data1;
+    wire [7:0] kp_btn_state;
 
+    keypad_4x4_nes #(
+        .SCAN_DIV(KP_SCAN_DIV)
+    ) u_keypad (
+        .clk_100m      (clk_100m),
+        .rst           (!mmcm_locked),
+        .kp_row        (kp_row),
+        .kp_col        (kp_col),
+        .jp_latch      (jp_latch),
+        .jp_clk        (jp_clk),
+        .jp_data1      (jp_data1),
+        .btn_state_out (kp_btn_state)
+    );
+
+    // -------------------------------------------------------------------------
+    // NES Core (RP2A03 + BRAM Multicart + WRAM + VRAM + PPU)
+    // -------------------------------------------------------------------------
     wire [ 7:0] ppumc_din;
     wire [13:0] ppumc_a;
     wire        ppumc_wr;
@@ -157,8 +232,6 @@ module a7_nes_top #(
     wire        rp2a03_brk;
     wire [ 7:0] rp2a03_dbgreg_dout;
     wire        nes_audio_pwm;
-    wire        jp_clk_unused;
-    wire        jp_latch_unused;
 
     rp2a03 u_rp2a03 (
         .clk_in        (clk_100m),
@@ -171,10 +244,10 @@ module a7_nes_top #(
         .a_out         (rp2a03_a),
         .r_nw_out      (rp2a03_r_nw),
         .brk_out       (rp2a03_brk),
-        .jp_data1_in   (1'b1), // Stage 1: active-low joypad idle (no buttons pressed)
+        .jp_data1_in   (jp_data1),
         .jp_data2_in   (1'b1),
-        .jp_clk        (jp_clk_unused),
-        .jp_latch      (jp_latch_unused),
+        .jp_clk        (jp_clk),
+        .jp_latch      (jp_latch),
         .mute_in       (4'b1111),
         .audio_out     (nes_audio_pwm),
         .dbgreg_sel_in (4'h0),
@@ -187,7 +260,6 @@ module a7_nes_top #(
     assign cpumc_r_nw = rp2a03_r_nw;
     assign cpumc_din  = rp2a03_dout;
 
-    // Cartridge (BRAM initialized from rom/prg_rom.mem & rom/chr_rom.mem)
     wire        cart_prg_nce = ~cpumc_a[15];
     wire [ 7:0] cart_prg_dout;
     wire [ 7:0] cart_chr_dout;
@@ -196,6 +268,7 @@ module a7_nes_top #(
 
     cart u_cart (
         .clk_in        (clk_100m),
+        .game_sel_in   (game_sel),
         .cfg_in        (40'd0),
         .cfg_upd_in    (1'b0),
         .prg_nce_in    (cart_prg_nce),
@@ -211,7 +284,6 @@ module a7_nes_top #(
         .ciram_a10_out (cart_ciram_a10)
     );
 
-    // 2KB Work RAM ($0000 - $1FFF mirrored)
     wire       wram_en = (cpumc_a[15:13] == 3'b000);
     wire [7:0] wram_dout;
 
@@ -224,7 +296,6 @@ module a7_nes_top #(
         .d_out   (wram_dout)
     );
 
-    // 2KB Name Table Video RAM
     wire [10:0] vram_a = { cart_ciram_a10, ppumc_a[9:0] };
     wire [ 7:0] vram_dout;
 
@@ -237,7 +308,6 @@ module a7_nes_top #(
         .d_out   (vram_dout)
     );
 
-    // PPU ($2000 - $3FFF mirrored)
     wire [ 2:0] ppu_ri_sel  = cpumc_a[2:0];
     wire        ppu_ri_ncs  = (cpumc_a[15:13] == 3'b001) ? 1'b0 : 1'b1;
     wire        ppu_ri_r_nw = cpumc_r_nw;
@@ -277,7 +347,8 @@ module a7_nes_top #(
     assign rp2a03_nnmi = ppu_nvbl;
 
     // -------------------------------------------------------------------------
-    // Status LEDs: LED1 = MMCM locked, LED2 = ~1Hz VBlank NMI activity heartbeat
+    // Status LEDs:
+    //   LED1 = MMCM locked, LED2 = NMI heartbeat, LED4..LED3 = game_sel[1:0]
     // -------------------------------------------------------------------------
     reg       prev_nvbl = 1'b1;
     reg [5:0] nmi_div   = 6'd0;
@@ -292,7 +363,8 @@ module a7_nes_top #(
         end
     end
 
-    assign led[0] = mmcm_locked;
-    assign led[1] = nmi_div[5];
+    assign led[0]   = mmcm_locked;
+    assign led[1]   = nmi_div[5];
+    assign led[3:2] = game_sel;
 
 endmodule

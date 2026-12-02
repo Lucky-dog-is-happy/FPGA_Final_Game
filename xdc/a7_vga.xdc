@@ -1,5 +1,5 @@
 ## =============================================================================
-## Constraints for A7 V1.1 (XC7A35T-1FTG256I) - VGA Color Bar Project
+## Constraints for A7 V1.1 (XC7A35T-1FTG256I) - VGA + 3-in-1 NES Multicart
 ## Pinout verified against A7 V1.1.pdf (A7_Bank.SchDoc & IO.SchDoc)
 ## =============================================================================
 
@@ -7,14 +7,29 @@
 set_property -dict { PACKAGE_PIN D4  IOSTANDARD LVCMOS33 } [get_ports { clk_50m }];
 create_clock -period 20.000 -name clk_50m -waveform {0.000 10.000} [get_ports { clk_50m }];
 
-## Pattern Mode Switches (SW1, SW2 in Bank 14)
+## Switches (SW1 = Return to Menu, SW2 = Restart Game, Bank 14)
 set_property -dict { PACKAGE_PIN P9  IOSTANDARD LVCMOS33 } [get_ports { sw[0] }];
 set_property -dict { PACKAGE_PIN R7  IOSTANDARD LVCMOS33 } [get_ports { sw[1] }];
 set_false_path -from [get_ports { sw[*] }];
 
-## Status LEDs (LED1 = MMCM Locked, LED2 = Heartbeat, Active-High in Bank 34)
+## 4x4 Matrix Keypad (Bank 14: ROW1..4 outputs, COL1..4 pulled-up inputs)
+set_property -dict { PACKAGE_PIN R13 IOSTANDARD LVCMOS33 } [get_ports { kp_row[0] }];
+set_property -dict { PACKAGE_PIN T13 IOSTANDARD LVCMOS33 } [get_ports { kp_row[1] }];
+set_property -dict { PACKAGE_PIN P13 IOSTANDARD LVCMOS33 } [get_ports { kp_row[2] }];
+set_property -dict { PACKAGE_PIN N12 IOSTANDARD LVCMOS33 } [get_ports { kp_row[3] }];
+
+set_property -dict { PACKAGE_PIN R11 IOSTANDARD LVCMOS33 } [get_ports { kp_col[0] }];
+set_property -dict { PACKAGE_PIN P11 IOSTANDARD LVCMOS33 } [get_ports { kp_col[1] }];
+set_property -dict { PACKAGE_PIN R12 IOSTANDARD LVCMOS33 } [get_ports { kp_col[2] }];
+set_property -dict { PACKAGE_PIN T12 IOSTANDARD LVCMOS33 } [get_ports { kp_col[3] }];
+set_false_path -from [get_ports { kp_col[*] }];
+set_false_path -to   [get_ports { kp_row[*] }];
+
+## Status LEDs (LED1=MMCM Locked, LED2=NMI Heartbeat, LED3..4=game_sel, Active-High Bank 34)
 set_property -dict { PACKAGE_PIN M5  IOSTANDARD LVCMOS33 } [get_ports { led[0] }];
 set_property -dict { PACKAGE_PIN M4  IOSTANDARD LVCMOS33 } [get_ports { led[1] }];
+set_property -dict { PACKAGE_PIN M1  IOSTANDARD LVCMOS33 } [get_ports { led[2] }];
+set_property -dict { PACKAGE_PIN M2  IOSTANDARD LVCMOS33 } [get_ports { led[3] }];
 set_false_path -to [get_ports { led[*] }];
 
 ## VGA Sync Signals (Bank 14)

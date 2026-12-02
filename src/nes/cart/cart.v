@@ -1,5 +1,5 @@
 /***************************************************************************************************
-** fpga_nes/hw/src/cart/cart.v
+** fpga_nes/hw/src/cart/cart.v (adapted for A7 V1.1 4-slot on-chip BRAM multicart)
 *
 *  Copyright (c) 2012, Brian Bennett
 *  All rights reserved.
@@ -21,11 +21,6 @@
 *  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
 *  WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY
 *  WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-*
-*  Cartridge emulator for an fpga-based NES emulator.  This block provides access to cartridge
-*  memories (PRG-ROM, CHR-ROM) and emulates mapper functionality in order to play emulation ROMs.
-*  The intention is that this interface could be re-implemented on top of a hardware NES
-*  cartridge, where almost all of the work would pass through directly.
 ***************************************************************************************************/
 
 `include "rom_cfg.vh"
@@ -41,9 +36,12 @@ module cart
 (
   input  wire        clk_in,           // system clock signal
 
-  // Mapper config data (kept for port compatibility; defaults come from rom_cfg.vh).
-  input  wire [39:0] cfg_in,           // cartridge config (from iNES header)
-  input  wire        cfg_upd_in,       // pulse signal on cfg_in update
+  // Multi-game slot selector (0 = menu, 1..3 = games)
+  input  wire [ 1:0] game_sel_in,
+
+  // Mapper config data (kept for interface compatibility)
+  input  wire [39:0] cfg_in,
+  input  wire        cfg_upd_in,
 
   // PRG-ROM interface.
   input  wire        prg_nce_in,       // prg-rom chip enable (active low)
@@ -61,43 +59,74 @@ module cart
   output wire        ciram_a10_out     // vram a10 value (controls mirroring)
 );
 
-wire        prgrom_bram_we;
-wire [14:0] prgrom_bram_a;
-wire [7:0]  prgrom_bram_dout;
+`ifdef NES_MULTI_GAME
+  localparam [3:0] MIRROR_MASK = `NES_MIRROR_MASK;
+  localparam [3:0] PRG32K_MASK = `NES_PRG32K_MASK;
 
-// On-chip BRAM for PRG-ROM memory range (0x8000 - 0xFFFF).
-single_port_ram_sync #(.ADDR_WIDTH(15),
-                       .DATA_WIDTH(8),
-                       .INIT_FILE(`ROM_PRG_FILE)) prgrom_bram(
-  .clk(clk_in),
-  .we(prgrom_bram_we),
-  .addr_a(prgrom_bram_a),
-  .din_a(prg_d_in),
-  .dout_a(prgrom_bram_dout)
-);
+  wire [16:0] prgrom_bram_a = { game_sel_in, (PRG32K_MASK[game_sel_in] ? prg_a_in[14] : 1'b0), prg_a_in[13:0] };
+  wire [ 7:0] prgrom_bram_dout;
 
-assign prgrom_bram_we = 1'b0;
-assign prg_d_out      = (~prg_nce_in) ? prgrom_bram_dout : 8'h00;
-assign prgrom_bram_a  = (`NES_PRG_32K) ? prg_a_in[14:0] : { 1'b0, prg_a_in[13:0] };
+  single_port_ram_sync #(.ADDR_WIDTH(17),
+                         .DATA_WIDTH(8),
+                         .INIT_FILE(`ROM_PRG_FILE)) prgrom_bram(
+    .clk(clk_in),
+    .we(1'b0),
+    .addr_a(prgrom_bram_a),
+    .din_a(prg_d_in),
+    .dout_a(prgrom_bram_dout)
+  );
 
-wire       chrrom_pat_bram_we;
-wire [7:0] chrrom_pat_bram_dout;
+  assign prg_d_out = (~prg_nce_in) ? prgrom_bram_dout : 8'h00;
 
-// On-chip BRAM for CHR Pattern Table memory range (0x0000 - 0x1FFF).
-single_port_ram_sync #(.ADDR_WIDTH(13),
-                       .DATA_WIDTH(8),
-                       .INIT_FILE(`ROM_CHR_FILE)) chrrom_pat_bram(
-  .clk(clk_in),
-  .we(chrrom_pat_bram_we),
-  .addr_a(chr_a_in[12:0]),
-  .din_a(chr_d_in),
-  .dout_a(chrrom_pat_bram_dout)
-);
+  wire [14:0] chrrom_bram_a = { game_sel_in, chr_a_in[12:0] };
+  wire [ 7:0] chrrom_pat_bram_dout;
 
-assign ciram_nce_out      = ~chr_a_in[13];
-assign ciram_a10_out      = (`NES_MIRROR_VERT) ? chr_a_in[10] : chr_a_in[11];
-assign chrrom_pat_bram_we = (`NES_CHR_RAM && ciram_nce_out) ? ~chr_r_nw_in : 1'b0;
-assign chr_d_out          = (ciram_nce_out) ? chrrom_pat_bram_dout : 8'h00;
+  single_port_ram_sync #(.ADDR_WIDTH(15),
+                         .DATA_WIDTH(8),
+                         .INIT_FILE(`ROM_CHR_FILE)) chrrom_pat_bram(
+    .clk(clk_in),
+    .we(1'b0),
+    .addr_a(chrrom_bram_a),
+    .din_a(chr_d_in),
+    .dout_a(chrrom_pat_bram_dout)
+  );
+
+  assign ciram_nce_out = ~chr_a_in[13];
+  assign ciram_a10_out = (MIRROR_MASK[game_sel_in]) ? chr_a_in[10] : chr_a_in[11];
+  assign chr_d_out     = (ciram_nce_out) ? chrrom_pat_bram_dout : 8'h00;
+`else
+  wire [14:0] prgrom_bram_a = (`NES_PRG_32K) ? prg_a_in[14:0] : { 1'b0, prg_a_in[13:0] };
+  wire [ 7:0] prgrom_bram_dout;
+
+  single_port_ram_sync #(.ADDR_WIDTH(15),
+                         .DATA_WIDTH(8),
+                         .INIT_FILE(`ROM_PRG_FILE)) prgrom_bram(
+    .clk(clk_in),
+    .we(1'b0),
+    .addr_a(prgrom_bram_a),
+    .din_a(prg_d_in),
+    .dout_a(prgrom_bram_dout)
+  );
+
+  assign prg_d_out = (~prg_nce_in) ? prgrom_bram_dout : 8'h00;
+
+  wire        chrrom_pat_bram_we;
+  wire [ 7:0] chrrom_pat_bram_dout;
+
+  single_port_ram_sync #(.ADDR_WIDTH(13),
+                         .DATA_WIDTH(8),
+                         .INIT_FILE(`ROM_CHR_FILE)) chrrom_pat_bram(
+    .clk(clk_in),
+    .we(chrrom_pat_bram_we),
+    .addr_a(chr_a_in[12:0]),
+    .din_a(chr_d_in),
+    .dout_a(chrrom_pat_bram_dout)
+  );
+
+  assign ciram_nce_out      = ~chr_a_in[13];
+  assign ciram_a10_out      = (`NES_MIRROR_VERT) ? chr_a_in[10] : chr_a_in[11];
+  assign chrrom_pat_bram_we = (`NES_CHR_RAM && ciram_nce_out) ? ~chr_r_nw_in : 1'b0;
+  assign chr_d_out          = (ciram_nce_out) ? chrrom_pat_bram_dout : 8'h00;
+`endif
 
 endmodule
-

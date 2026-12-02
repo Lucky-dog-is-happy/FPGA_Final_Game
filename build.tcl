@@ -1,5 +1,5 @@
 # ==============================================================================
-# Vivado 2023.2 Project Creation & Build Script for A7 V1.1 NES Stage 1
+# Vivado 2023.2 Project Creation & Build Script for A7 V1.1 3-in-1 NES Multicart
 # Usage: /opt/Xilinx/Vivado/2023.2/bin/vivado -mode batch -source build.tcl
 # ==============================================================================
 
@@ -19,6 +19,7 @@ add_files -fileset sources_1 [list \
     [file join $script_dir "src/nes/cmn/block_ram.v"] \
     [file join $script_dir "src/nes/cmn/vga_sync.v"] \
     [file join $script_dir "src/nes/cart/cart.v"] \
+    [file join $script_dir "src/nes/input/keypad_4x4_nes.v"] \
     [file join $script_dir "src/nes/wram.v"] \
     [file join $script_dir "src/nes/vram.v"] \
     [file join $script_dir "src/nes/cpu/cpu.v"] \
@@ -47,8 +48,8 @@ set_property top a7_nes_top [current_fileset]
 add_files -fileset constrs_1 [file join $script_dir "xdc/a7_vga.xdc"]
 
 # Add Simulation Testbench
-add_files -fileset sim_1 [file join $script_dir "sim/tb_a7_nes.v"]
-set_property top tb_a7_nes [get_fileset sim_1]
+add_files -fileset sim_1 [file join $script_dir "sim/tb_a7_3in1.v"]
+set_property top tb_a7_3in1 [get_fileset sim_1]
 
 update_compile_order -fileset sources_1
 update_compile_order -fileset sim_1

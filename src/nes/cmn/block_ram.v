@@ -42,6 +42,7 @@ module dual_port_ram_sync
   output wire [DATA_WIDTH-1:0] dout_b
 );
 
+(* ram_style = "block", rom_style = "block" *)
 reg [DATA_WIDTH-1:0] ram [0:2**ADDR_WIDTH-1];
 reg [ADDR_WIDTH-1:0] q_addr_a = {ADDR_WIDTH{1'b0}};
 reg [ADDR_WIDTH-1:0] q_addr_b = {ADDR_WIDTH{1'b0}};
@@ -81,8 +82,9 @@ module single_port_ram_sync
   output wire [DATA_WIDTH-1:0] dout_a
 );
 
+(* ram_style = "block", rom_style = "block" *)
 reg [DATA_WIDTH-1:0] ram [0:2**ADDR_WIDTH-1];
-reg [ADDR_WIDTH-1:0] q_addr_a = {ADDR_WIDTH{1'b0}};
+reg [DATA_WIDTH-1:0] q_dout_a = {DATA_WIDTH{1'b0}};
 
 integer i_sp;
 initial
@@ -98,10 +100,10 @@ always @(posedge clk)
   begin
     if (we)
         ram[addr_a] <= din_a;
-    q_addr_a <= addr_a;
+    q_dout_a <= ram[addr_a];
   end
 
-assign dout_a = ram[q_addr_a];
+assign dout_a = q_dout_a;
 
 endmodule
 
